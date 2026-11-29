@@ -102,10 +102,18 @@ function SI.fileExists(path)
   return true
 end
 
+-- Names are limited to MAX_NAME bytes. Cut at a character boundary so a
+-- multi-byte UTF-8 character is never split in half.
 local function truncName(name)
   name = tostring(name)
-  if #name > MAX_NAME then name = name:sub(1, MAX_NAME) end
-  return name
+  if #name <= MAX_NAME then return name end
+  local cut = MAX_NAME
+  while cut > 0 do
+    local b = name:byte(cut + 1) -- first byte left out
+    if b < 0x80 or b >= 0xC0 then break end -- not a continuation byte
+    cut = cut - 1
+  end
+  return name:sub(1, cut)
 end
 
 local function clamp01(v)
@@ -160,7 +168,9 @@ function SI.materialNames()
   return names
 end
 
--- Finds the material whose name matches a Substance texture set name.
+-- Finds the material whose name matches a Substance texture set name: the
+-- same name (ignoring case, then punctuation), or else the one material the
+-- name ends with after a separator, as in "Robot_Body" for material "Body".
 function SI.findMaterial(name)
   if type(name) ~= "string" or name == "" then return nil end
   local names = SI.materialNames()
@@ -171,6 +181,18 @@ function SI.findMaterial(name)
   for i, n in ipairs(names) do
     if (squash(n):gsub("[^%w]", "")) == wantSq then return i - 1 end
   end
+  local best, bestLen, tie = nil, 0, false
+  for i, n in ipairs(names) do
+    local low = n:lower()
+    if #low > 0 and #low < #want and want:sub(-#low) == low then
+      local sep = want:sub(-#low - 1, -#low - 1)
+      if sep == "_" or sep == " " or sep == "-" or sep == "." then
+        if #low > bestLen then best, bestLen, tie = i - 1, #low, false
+        elseif #low == bestLen then tie = true end
+      end
+    end
+  end
+  if best and not tie then return best end
   return nil
 end
 
@@ -252,6 +274,7 @@ function SI.specFromManifest(m, baseDir, material, opts, warnings)
   local allowedTiles = tileSet(material)
 
   local spec, newIndex, parentOf = {}, {}, {}
+  local optional = {} -- spec index -> true: may be left out when video memory is short
   local function depthOf(i) -- folder nesting depth of spec entry i (1 = top level)
     local d, p = 1, parentOf[i]
     while p do d = d + 1; p = parentOf[p] end
@@ -376,6 +399,9 @@ function SI.specFromManifest(m, baseDir, material, opts, warnings)
       parentOf[idx] = p
       L.parent = p
       newIndex[oldIdx] = idx
+      if ltype ~= "Folder" and type(src.substance) == "table" and src.substance.role == "painterResult" then
+        optional[idx] = true
+      end
     end
     ::continue::
   end
@@ -384,7 +410,37 @@ function SI.specFromManifest(m, baseDir, material, opts, warnings)
   if #spec > MAX_LAYERS then
     return nil, "the bundle has " .. #spec .. " layers, PawPaint imports at most " .. MAX_LAYERS
   end
-  return spec
+  return spec, nil, optional
+end
+
+-- spec without its optional layers (parents renumbered), and their names.
+function SI.withoutOptional(spec, optional)
+  local out, newIndex, dropped = {}, {}, {}
+  for i, L in ipairs(spec) do
+    if optional[i] then
+      dropped[#dropped + 1] = tostring(L.name or ("layer " .. i))
+    else
+      local c = {}
+      for k, v in pairs(L) do c[k] = v end
+      if c.parent then c.parent = newIndex[c.parent] end
+      out[#out + 1] = c
+      newIndex[i] = #out
+    end
+  end
+  return out, dropped
+end
+
+-- When PawPaint says a job won't fit in video memory, leave out its optional
+-- layers (Painter's exact result, a hidden reference) rather than lose it all.
+local function fitSpec(job)
+  if not (job.optional and next(job.optional) and pp.import.estimate) then return job.spec end
+  local e = pp.import.estimate(job.material, job.spec)
+  if not e or e.fits ~= false then return job.spec end
+  local slim, dropped = SI.withoutOptional(job.spec, job.optional)
+  log(string.format("%s: needs about %d MB of video memory and about %d MB is free; leaving out %s to make room",
+    job.label, math.floor((e.bytesNeeded or 0) / 1048576 + 0.5), math.floor((e.bytesFree or 0) / 1048576 + 0.5),
+    table.concat(dropped, ", ")))
+  return slim
 end
 
 ---------------------------------------------------------------------------
@@ -509,7 +565,7 @@ local function runQueue(jobs, onAll)
     end
     setStatus(string.format("Importing %s into material %d (%d/%d)...",
       job.label, job.material, i, #jobs))
-    local id, why = pp.import.layers(job.material, job.spec, function(r)
+    local id, why = pp.import.layers(job.material, fitSpec(job), function(r)
       added = added + (r.layersAdded or 0)
       if not r.ok then
         failed = failed + 1
@@ -578,6 +634,9 @@ function SI.import(folder, opts)
     local sets = type(index.textureSets) == "table" and index.textureSets or {}
     for _, ts in ipairs(sets) do
       local mat = explicit or SI.findMaterial(ts.name)
+      if mat == nil and type(ts.textureSet) == "string" then
+        mat = SI.findMaterial(ts.textureSet) -- Painter's own texture set name
+      end
       if mat == nil and nMat == 1 then mat = 0 end
       if mat == nil then
         warnings[#warnings + 1] = "texture set '" .. tostring(ts.name) ..
@@ -591,9 +650,9 @@ function SI.import(folder, opts)
         else
           local wrapName = (wrap or (explicit and #sets > 1)) and
             ("Substance - " .. tostring(index.source or ts.name) .. " / " .. tostring(ts.name)) or nil
-          local spec, swhy = SI.specFromManifest(m, dir, mat, { wrapName = wrapName }, warnings)
+          local spec, swhy, optional = SI.specFromManifest(m, dir, mat, { wrapName = wrapName }, warnings)
           if spec then
-            jobs[#jobs + 1] = { material = mat, spec = spec, label = tostring(ts.name) }
+            jobs[#jobs + 1] = { material = mat, spec = spec, optional = optional, label = tostring(ts.name) }
           else
             warnings[#warnings + 1] = tostring(ts.name) .. ": " .. tostring(swhy)
           end
@@ -605,10 +664,10 @@ function SI.import(folder, opts)
     if not m then setStatus("Can't read manifest.json: " .. tostring(why)); return nil, why end
     local tsName = type(m.substance) == "table" and m.substance.textureSet or folder:match("([^/]+)$")
     local mat = explicit or SI.findMaterial(tsName) or pp.layers.activeMaterial()
-    local spec, swhy = SI.specFromManifest(m, folder, mat,
+    local spec, swhy, optional = SI.specFromManifest(m, folder, mat,
       { wrapName = wrap and ("Substance - " .. tostring(tsName)) or nil }, warnings)
     if spec then
-      jobs[1] = { material = mat, spec = spec, label = tostring(tsName) }
+      jobs[1] = { material = mat, spec = spec, optional = optional, label = tostring(tsName) }
     else
       warnings[#warnings + 1] = tostring(swhy)
     end

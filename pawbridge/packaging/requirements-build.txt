@@ -1,0 +1,11 @@
+# What the packaged builds are made with (both platforms). PySide6-Essentials has every
+# Qt module PawBridge uses, without the large add-ons (WebEngine, 3D, ...).
+PySide6-Essentials>=6.5
+PyOpenGL>=3.1
+psd-tools>=1.9
+numpy>=1.24
+Pillow>=9.0
+trimesh>=4.0
+h5py>=3.0
+lz4>=4.0
+pyinstaller>=6.10

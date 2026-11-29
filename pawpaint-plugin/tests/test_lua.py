@@ -55,6 +55,7 @@ def validate(spec, kinds, tiles_used):
         assert depth[i] <= 11, "folders nested too deep"  # folder depth 10 + leaf
         if L["type"] == "Folder":
             assert depth[i] <= 10
+            assert "channels" not in L, "layer %d is a Folder, which holds no channels" % i
         for ch, path in L.get("channels", {}).items():
             assert ch in kinds, "unknown channel " + ch
             assert os.path.isfile(path), "missing file " + path
@@ -126,6 +127,15 @@ class PawPaint:
             on_done(r)
         return len(self.jobs)
 
+    vram_free = None   # bytes PawPaint says are free; None: plenty
+    LAYER_BYTES = 100 << 20
+
+    def estimate(self, material, spec):
+        n = len(lua_to_py(spec))
+        free = self.vram_free if self.vram_free is not None else 1 << 40
+        need = n * self.LAYER_BYTES
+        return self.lua.table_from({"bytesNeeded": need, "bytesFree": free, "fits": need <= free})
+
     def add_channel(self, cid, name, kind):
         if cid in self.channels:
             return False
@@ -156,6 +166,7 @@ end
 function pp.channels.add(id, name, kind) return py:add_channel(id, name, kind) end
 function pp.import.layers(m, spec, onDone) return py:import_layers(m, spec, onDone) end
 function pp.import.cancel(id) return false end
+function pp.import.estimate(m, spec) return py:estimate(m, spec) end
 function pp.ui.addCommand(name, fn) py:set_panel("cmd:" .. name, fn); return true end
 function pp.ui.panel(name, widgets) py:set_panel(name, widgets); return true end
 """
@@ -273,6 +284,56 @@ def test_messy_bundle(tmp):
     print("messy bundle OK; warnings:", sum("warning" in l for l in pp.logs))
 
 
+def test_names(tmp):
+    pp = PawPaint(["Body", "Head", "UpperBody"])
+    find = lambda name: pp.run("return SubstanceImport.findMaterial(%s)" % json.dumps(name))
+    assert find("body") == 0                 # same name, any case
+    assert find("Robot_Body") == 0           # texture set named <mesh>_<material>
+    assert find("Robot_UpperBody") == 2      # the longest material it ends with
+    assert find("Antibody") is None          # only after a separator
+    # An index entry whose name matches nothing falls back to Painter's texture set name.
+    d = os.path.join(tmp, "fallback")
+    touch(os.path.join(d, "Skin", "maps"), "a.png")
+    with open(os.path.join(d, "Skin", "manifest.json"), "w") as f:
+        json.dump({"format": "pawpaint-layer-bundle", "version": 1,
+                   "layers": [{"type": "Paint", "name": "x" + "é" * 200,  # 401 bytes
+                               "channels": {"albedo": "maps/a.png"}}]}, f)
+    with open(os.path.join(d, "substance_export.json"), "w") as f:
+        json.dump({"format": "pawpaint-substance-export", "version": 1, "source": "t",
+                   "textureSets": [{"name": "Skin2", "textureSet": "Hero_Head", "bundle": "Skin"}]}, f)
+    pp.run('SubstanceImport.import(%s, { wrap = false })' % json.dumps(lua_path(d)))
+    assert [m for m, _ in pp.jobs] == [1], (pp.jobs, pp.logs)
+    name = pp.jobs[0][1][0]["name"]          # cut to 256 bytes without splitting a character
+    assert name == "x" + "é" * 127 and len(name.encode()) == 255, (len(name.encode()), name[-3:])
+    print("material matching and long names OK")
+
+
+def test_memory(tmp):
+    """Short of video memory, the optional layer (Painter's exact result) is left out."""
+    d = os.path.join(tmp, "memory", "Body")
+    touch(os.path.join(d, "maps"), "a.png", "m.png", "r.png")
+    with open(os.path.join(d, "manifest.json"), "w") as f:
+        json.dump({"format": "pawpaint-layer-bundle", "version": 1, "layers": [
+            {"type": "Folder", "name": "Group"},
+            {"type": "Fill", "name": "Base", "parent": 1, "channels": {"albedo": "maps/a.png"},
+             "masks": [{"path": "maps/m.png", "name": "Mask"}]},
+            {"type": "Paint", "name": "Painter result (exact)", "visible": False,
+             "channels": {"albedo": "maps/r.png"}, "substance": {"role": "painterResult"}},
+            {"type": "Fill", "name": "Top", "parent": 1, "channels": {"albedo": "maps/a.png"}}]}, f)
+    names = lambda job: [L["name"] for L in job[1]]
+    pp = PawPaint(["Body"])
+    pp.run('SubstanceImport.import(%s, { wrap = false })' % json.dumps(lua_path(d)))
+    assert names(pp.jobs[0]) == ["Group", "Base", "Painter result (exact)", "Top"], (pp.jobs, pp.logs)
+    pp = PawPaint(["Body"])
+    pp.vram_free = 3 * PawPaint.LAYER_BYTES + 1
+    pp.run('SubstanceImport.import(%s, { wrap = false })' % json.dumps(lua_path(d)))
+    job = pp.jobs[0]
+    assert names(job) == ["Group", "Base", "Top"], (pp.jobs, pp.logs)
+    assert job[1][2]["parent"] == 1 and job[1][1]["parent"] == 1, job   # parents renumbered
+    assert any("leaving out Painter result (exact)" in m for m in pp.logs), pp.logs
+    print("video memory fallback OK")
+
+
 def test_panel():
     pp = PawPaint(["Body"])
     pp.run('pp_cmd = nil')
@@ -297,5 +358,7 @@ if __name__ == "__main__":
     test_plain_textures(tmp)
     test_udim(tmp)
     test_messy_bundle(tmp)
+    test_names(tmp)
+    test_memory(tmp)
     test_panel()
     print("ALL LUA TESTS PASSED")

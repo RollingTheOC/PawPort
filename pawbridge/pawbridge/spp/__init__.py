@@ -27,6 +27,7 @@ CHANNEL_FLAGS = {
     64: ("glossiness", "scalar"), 128: ("roughness", "scalar"), 8192: ("metallic", "scalar"),
     4194304: ("normal", "vector"),
 }
+CHANNEL_KINDS = {cid: kind for cid, kind in CHANNEL_FLAGS.values()}
 # GL internal format -> (numpy dtype, components)
 GL_FORMATS = {
     35907: (np.uint8, 4),    # SRGB8_ALPHA8
@@ -48,27 +49,63 @@ GL_FORMATS = {
 }
 
 
+SRGB_FORMATS = (35907, 35905)
+
+
+def lin_to_srgb(x):
+    x = np.clip(x, 0, 1)
+    return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055)
+
+
+def srgb_to_lin(x):
+    x = np.clip(x, 0, 1)
+    return np.where(x <= 0.04045, x / 12.92, np.power((x + 0.055) / 1.055, 2.4))
+
+
+def srgb_in_pawpaint(channel):
+    """Whether PawPaint keeps a colour channel as sRGB values. Only Base Color: its
+    pbr.frag decodes albedo with pow(c, 2.2) and uses emission as it is (linear)."""
+    return channel == "albedo"
+
+
 class SppError(Exception):
     pass
 
 
-def open_container(path):
-    """-> {dataset path: bytes} for everything in the HDF5 container."""
+def open_container(path, select=None):
+    """-> {dataset path: bytes} for the datasets in the HDF5 container that
+    select(path) accepts (all of them by default)."""
     try:
         import h5py
     except ImportError:
         raise SppError("reading .spp files needs the h5py package (pip install h5py)")
     out = {}
-    with h5py.File(path, "r") as f:
+    try:
+        f = h5py.File(path, "r")
+    except OSError as e:
+        raise SppError("not a Substance Painter project, or the file is damaged (%s)" % e)
+    with f:
         def visit(name, obj):
-            if isinstance(obj, h5py.Dataset):
+            if isinstance(obj, h5py.Dataset) and (select is None or select(name)):
                 out[name] = obj[()].tobytes()
         f.visititems(visit)
     return out
 
 
+def _needed(name):
+    """Datasets PawBridge uses. The rest (resources/*.sbsar, images) can be
+    hundreds of megabytes, so they aren't read."""
+    return name in ("paint/document.bin", "paint/scene.assbin") or name.startswith("texture-cache/")
+
+
 def decode_cache_texture(blob):
-    """Texture-cache entry -> float32 array (H, W, C) in its stored units."""
+    """Texture-cache entry -> float32 array (H, W, C) in its stored units, top row
+    first like an image file.
+
+    The cache holds OpenGL texture data, which starts with the bottom row (v = 0),
+    so the rows are flipped. Checked on a real project: read unflipped, its
+    roughness and height edges miss the UV island borders; flipped, they follow them.
+    """
     import lz4.block
     r = QReader(blob)
     meta = r.vmap()
@@ -80,7 +117,7 @@ def decode_cache_texture(blob):
     dtype, comps = GL_FORMATS[fmt]
     raw = lz4.block.decompress(blob[r.p + 4:], uncompressed_size=meta["bufferSize"])
     w, h = meta["width"], meta["height"]
-    arr = np.frombuffer(raw, dtype).reshape(h, w, comps)
+    arr = np.frombuffer(raw, dtype).reshape(h, w, comps)[::-1]  # bottom-first GL rows -> top-first
     if dtype == np.uint8:
         out = arr.astype(np.float32) / 255.0
     elif dtype == np.uint16:
@@ -90,20 +127,37 @@ def decode_cache_texture(blob):
     return out, meta
 
 
-def to_pawpaint_map(channel, kind, arr):
-    """Cached channel -> RGBA float32 in PawPaint's conventions."""
+def is_float_format(internal_format):
+    return GL_FORMATS.get(internal_format, (np.uint8, 0))[0] in (np.float16, np.float32)
+
+
+def to_pawpaint_map(channel, kind, arr, is_float=True, srgb=False):
+    """Cached channel -> RGBA float32 in PawPaint's conventions.
+
+    is_float: the cache stored floats (signed values, -1..1) rather than
+    normalized integers (0..1). Decided by the stored format, not by the
+    values: a flat float normal map has no negative values either.
+    srgb: the cache's format is an sRGB one (its values are sRGB-encoded).
+    Colour channels are converted to what PawPaint keeps: sRGB for Base Color,
+    linear for the rest.
+    """
     h, w = arr.shape[:2]
     one = np.ones((h, w), np.float32)
     c = arr.shape[2]
     if kind == "color":
-        rgb = arr[..., :3] if c >= 3 else np.repeat(arr[..., :1], 3, axis=2)
-        return np.dstack([rgb, one])
+        rgb = np.clip(arr[..., :3] if c >= 3 else np.repeat(arr[..., :1], 3, axis=2), 0, 1)
+        if srgb_in_pawpaint(channel) and not srgb:
+            rgb = lin_to_srgb(rgb)
+        elif srgb and not srgb_in_pawpaint(channel):
+            rgb = srgb_to_lin(rgb)
+        return np.dstack([rgb.astype(np.float32), one])
     if kind == "signed":  # Painter: 0 = flat; PawPaint: mid gray = flat
-        v = np.clip(0.5 + 0.5 * arr[..., 0], 0, 1)
+        v = arr[..., 0]
+        v = np.clip(0.5 + 0.5 * v if is_float else v, 0, 1)
         return np.dstack([v, v, v, one])
     if kind == "vector":
-        n = arr[..., :3]
-        if n.min() < 0:
+        n = arr[..., :3] if c >= 3 else np.dstack([arr[..., :1]] * 3)
+        if is_float:
             n = n * 0.5 + 0.5
         return np.dstack([np.clip(n, 0, 1), one])
     v = np.clip(arr[..., 0], 0, 1)
@@ -139,6 +193,9 @@ class SppLayerInfo:
         if self.fills:
             parts.append("fill " + ", ".join("%s %s" % (k, tuple(round(x, 3) for x in v))
                                              for k, v in self.fills.items()))
+        other = [c for c in self.content if not (c == "fill" and self.fills)]
+        if other:
+            parts.append("; ".join(other))
         if self.mask:
             parts.append("mask: " + "; ".join(self.mask))
         return " | ".join(parts)
@@ -192,18 +249,21 @@ class SppProject:
     def __init__(self, path):
         self.path = path
         self.warnings = []
-        blobs = open_container(path)
+        blobs = open_container(path, _needed)
         if "paint/document.bin" not in blobs:
             raise SppError("not a Substance Painter project (no paint/document.bin)")
         doc = Parser(blobs["paint/document.bin"]).parse_file()
         self.materials = [SppMaterial(m) for m in doc.get("materials", [])]
-        # Mesh
-        self.meshes = []
+        # Mesh, and the scene's own material list its meshes point into
+        self.meshes, self.scene_materials = [], []
         if "paint/scene.assbin" in blobs:
             try:
-                self.meshes = assbin.read(blobs["paint/scene.assbin"])
+                self.meshes, self.scene_materials = assbin.read_scene(blobs["paint/scene.assbin"])
             except Exception as e:
                 self.warnings.append("couldn't read the embedded mesh: %s" % e)
+            if self.meshes and not self.scene_materials and len(self.materials) > 1:
+                self.warnings.append("couldn't read the mesh's material list; meshes are matched to "
+                                     "texture sets by position, which may be wrong")
         # Cached channel results
         for m in self.materials:
             prefix = "texture-cache/%s/" % m.uid
@@ -216,7 +276,9 @@ class SppProject:
                 cid, kind = CHANNEL_FLAGS[flag]
                 try:
                     arr, meta = decode_cache_texture(blobs[k])
-                    m.cached[cid] = to_pawpaint_map(cid, kind, arr)
+                    m.cached[cid] = to_pawpaint_map(cid, kind, arr,
+                                                    is_float_format(meta.get("internalFormat")),
+                                                    meta.get("internalFormat") in SRGB_FORMATS)
                 except Exception as e:
                     self.warnings.append("%s: couldn't decode cached %s: %s" % (m.name, cid, e))
             missing = [CHANNEL_FLAGS[f][0] for f in m.channel_flags
@@ -228,7 +290,24 @@ class SppProject:
                 self.warnings.append("%s: no cached result for %s (left at PawPaint's defaults)"
                                      % (m.name, ", ".join(missing)))
 
-    def material_name_of_mesh(self, mesh):
+    def material_of_mesh(self, mesh):
+        """The texture set (SppMaterial) a mesh is painted with, or None.
+
+        mesh.material indexes the scene's material list, not the document's
+        texture sets, and the two orders can differ. The scene material's uid
+        (then its name) says which texture set it is.
+        """
+        if 0 <= mesh.material < len(self.scene_materials):
+            sm = self.scene_materials[mesh.material]
+            for key, attr in (("uid", "uid"), ("name", "name")):
+                if sm.get(key) is not None:
+                    for m in self.materials:
+                        if getattr(m, attr) == sm[key]:
+                            return m
         if 0 <= mesh.material < len(self.materials):
-            return self.materials[mesh.material].name
-        return self.materials[0].name if self.materials else "Material"
+            return self.materials[mesh.material]
+        return self.materials[0] if self.materials else None
+
+    def material_name_of_mesh(self, mesh):
+        m = self.material_of_mesh(mesh)
+        return m.name if m is not None else "Material"

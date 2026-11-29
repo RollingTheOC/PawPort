@@ -46,7 +46,9 @@ SubstanceImport.import("C:/exports/robot_pawpaint")
 SubstanceImport.import("C:/exports/robot_textures", { prefix = "Robot", material = 0, normalConvention = "directx" })
 ```
 
-Texture sets are matched to PawPaint materials by name, ignoring case and punctuation. To import everything into one material instead, choose that material in **Target material**.
+Texture sets are matched to PawPaint materials by name, ignoring case and punctuation. A texture set whose name ends with a material's name after a separator also matches it: `Robot_Body` goes into `Body`. To import everything into one material instead, choose that material in **Target material**.
+
+PawPaint refuses an import that needs more video memory than the graphics card has free. When it would, the importer first leaves out layers a bundle marks as optional (PawBridge's hidden **Painter result (exact)** layer) and says so in the console, instead of losing the whole texture set.
 
 ## How the layered export works
 
@@ -66,7 +68,8 @@ Afterwards, every visibility, blend and opacity change is undone, and the tempor
 
 - **Blend modes**: Painter has about 30, PawPaint has 7. Normal, Multiply, Linear Dodge (Add), Screen, Overlay, Soft Light and Hard Light map directly. Anything else falls back to Normal and is listed in the export notes and the console.
 - **Masks** are baked into each layer's alpha. They don't become editable PawPaint masks.
-- **Folder masks** are baked into the layers inside the folder. Folder opacity and blend mode are kept on the folder.
+- **Folder masks** are baked into the layers inside the folder. Folder opacity is kept on the folder.
+- **Folder blend modes** go onto the layers inside the folder, which keep their own mode if they have one. PawPaint folders pass their layers straight through. A PawPaint folder with a mode of its own blends over the whole texture: a Multiply folder turns everything outside its layers black.
 - **Normals** in layer mode are approximate where several layers overlap.
 - **Base color matting** assumes Painter blends on stored sRGB values. If you see dark halos on soft edges, set `BASECOLOR_LINEAR_BLEND = True` in the bridge.
 - **Speed**: layer mode does 2 Painter exports per layer, so big stacks take a few minutes.

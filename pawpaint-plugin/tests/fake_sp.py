@@ -57,6 +57,7 @@ class Node:
         self.blend = {c: BlendingMode.Normal for c in ChannelType}
         self.opacity = {c: 1.0 for c in ChannelType}
         self.group_opacity = 1.0
+        self.group_mode = BlendingMode.PassThrough
         self.content = {}  # ChannelType -> (value array, coverage array)
         self.active_channels = set(ChannelType)
         self.uid_ = Node._next
@@ -73,7 +74,7 @@ class Node:
 
     def get_blending_mode(self, channel=None):
         if self.type == NodeType.GroupLayer and channel is None:
-            return BlendingMode.PassThrough
+            return self.group_mode
         return self.blend[channel or ChannelType.BaseColor]
 
     def set_blending_mode(self, mode, channel=None):

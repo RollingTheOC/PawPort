@@ -94,23 +94,11 @@ def from_spp(sp):
 
 def write_obj(model, path):
     """Save a Model as OBJ (one usemtl per material) so PawPaint can open it."""
-    with open(path, "w") as f:
-        f.write("# exported by PawBridge\n")
-        base = 1
-        for i, p in enumerate(model.parts):
-            f.write("o part%d\nusemtl %s\n" % (i, p.material))
-            for v in p.positions:
-                f.write("v %.7f %.7f %.7f\n" % tuple(v))
-            if p.uvs is not None:
-                for t in p.uvs:
-                    f.write("vt %.7f %.7f\n" % tuple(t))
-            for n in p.normals:
-                f.write("vn %.6f %.6f %.6f\n" % tuple(n))
-            n = len(p.positions)
-            for k in range(0, n, 3):
-                a, b, c = base + k, base + k + 1, base + k + 2
-                if p.uvs is not None:
-                    f.write("f %d/%d/%d %d/%d/%d %d/%d/%d\n" % (a, a, a, b, b, b, c, c, c))
-                else:
-                    f.write("f %d//%d %d//%d %d//%d\n" % (a, a, b, b, c, c))
-            base += n
+    from types import SimpleNamespace
+
+    from .spp.assbin import write_obj as write
+    meshes = [SimpleNamespace(name="part%d" % i, material=p.material, positions=p.positions,
+                              normals=p.normals, uvs=p.uvs,
+                              faces=np.arange(len(p.positions)).reshape(-1, 3))
+              for i, p in enumerate(model.parts)]
+    write(meshes, path, material_of=lambda m: m.material)

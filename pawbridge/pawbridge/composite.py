@@ -6,7 +6,9 @@ from PIL import Image
 from .psdstack import DEFAULTS
 
 
-def blend(mode, b, s):
+def blend(mode, b, s, signed=False):
+    """signed: a signed channel (height), where mid gray is 'no change', so
+    adding a layer raises or lowers by its offset from mid gray."""
     if mode in ("normal", "pass_through", "dissolve"):
         return s
     if mode == "multiply":
@@ -21,7 +23,7 @@ def blend(mode, b, s):
         d = np.where(b <= 0.25, ((16 * b - 12) * b + 4) * b, np.sqrt(np.maximum(b, 0)))
         return np.where(s <= 0.5, b - (1 - 2 * s) * b * (1 - b), b + (2 * s - 1) * (d - b))
     if mode in ("linear_dodge", "add"):
-        return np.clip(b + s, 0, 1)
+        return np.clip(b + s - 0.5 if signed else b + s, 0, 1)
     if mode == "darken":
         return np.minimum(b, s)
     if mode == "lighten":
@@ -73,12 +75,24 @@ class Previewer:
         key = ("rgba", node.uid, channel, tile)
         if key not in self._cache:
             crop = node.crop(channel, tile)
-            self._cache[key] = None if crop is None else self._scaled(crop, 0.0).astype(np.float32)
+            if crop is None:
+                self._cache[key] = None
+            elif crop.uniform:
+                self._cache[key] = crop.place(self.pw, self.ph, 0.0)
+            else:
+                self._cache[key] = self._scaled(crop, 0.0).astype(np.float32)
         return self._cache[key]
 
     def layer_mask(self, node):
         """Preview-size mask (H, W) or None."""
         key = ("mask", node.uid)
+        if key not in self._cache and node.mask_fn is not None:
+            # A computed mask: sample it at about preview size instead of building it full size.
+            stride = max(1, int(self.ts.size[0] // self.pw))
+            m = node.mask_fn(stride)
+            if m.shape != (self.ph, self.pw):
+                m = _resize(m.astype(np.float32), self.pw, self.ph)
+            self._cache[key] = m.astype(np.float32)
         if key not in self._cache:
             crop, bg = node.mask_crop()
             if crop is None:
@@ -97,7 +111,12 @@ class Previewer:
         """Final channel as float32 (H, W, 3), honoring visibility toggles."""
         return self._stack(self.ts.root.children, channel, tile, self.default(channel))
 
-    def _stack(self, nodes, channel, tile, out):
+    def _stack(self, nodes, channel, tile, out, alpha=None, folder_mode=None):
+        """Blend nodes onto out the way PawPaint does. Its folders pass their layers
+        through: each child blends onto what's below, with the folder's opacity and
+        mask multiplied into its own (alpha). A folder's own mode is exported onto the
+        layers inside it (bundle.folder_mode), so it's passed down here the same way."""
+        signed = self.ts.kinds.get(channel) == "signed"
         for n in nodes:
             if not n.user_visible:
                 continue
@@ -107,12 +126,13 @@ class Previewer:
             if n.is_group:
                 if channel not in n.blend and not any(channel in d.sources for d in n.walk()):
                     continue
-                inner = self._stack(n.children, channel, tile, out.copy())
                 a = np.full(out.shape[:2], op, np.float32)
                 if mask is not None:
                     a = a * mask
-                res = blend(mode, out, inner) if mode not in ("pass_through", "normal") else inner
-                out = out + (res - out) * a[..., None]
+                if alpha is not None:
+                    a = a * alpha
+                inner = folder_mode if mode in ("pass_through", "normal") else mode
+                out = self._stack(n.children, channel, tile, out, a, inner)
                 continue
             rgba = self.layer_rgba(n, channel, tile)
             if rgba is None:
@@ -120,7 +140,11 @@ class Previewer:
             a = rgba[..., 3] * op
             if mask is not None:
                 a = a * mask
-            res = blend(mode, out, rgba[..., :3])
+            if alpha is not None:
+                a = a * alpha
+            if mode in ("pass_through", "normal") and folder_mode and not signed:
+                mode = folder_mode
+            res = blend(mode, out, rgba[..., :3], signed)
             out = out + (res - out) * a[..., None]
         return np.clip(out, 0, 1)
 
