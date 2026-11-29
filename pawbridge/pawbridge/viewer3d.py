@@ -72,6 +72,7 @@ class Viewer3D(QOpenGLWidget):
         self.lit = True
         self._last = None
         self.gl_ok = True
+        self.setFormat(default_format())  # only this widget needs GL 3.3 core
         self.setMinimumSize(320, 240)
 
     # ---- public
@@ -245,5 +246,4 @@ def default_format():
     fmt.setVersion(3, 3)
     fmt.setProfile(QtGui.QSurfaceFormat.CoreProfile)
     fmt.setDepthBufferSize(24)
-    fmt.setSamples(4)
     return fmt

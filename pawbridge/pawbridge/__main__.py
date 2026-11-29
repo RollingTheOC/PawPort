@@ -53,9 +53,13 @@ def gui(argv):
     p.add_argument("--tab", choices=["3d", "2d"], default="3d")
     a = p.parse_args(argv)
 
+    # On Wayland, Qt's EGL path rejects some OpenGL setups ("Failed to create
+    # context: 3009"). Prefer X11 via XWayland and fall back to Wayland.
+    if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY") \
+            and "QT_QPA_PLATFORM" not in os.environ:
+        os.environ["QT_QPA_PLATFORM"] = "xcb;wayland"
+
     from PySide6 import QtCore, QtGui, QtWidgets
-    from .viewer3d import default_format
-    QtGui.QSurfaceFormat.setDefaultFormat(default_format())
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("PawBridge")
     app.setStyle("Fusion")
