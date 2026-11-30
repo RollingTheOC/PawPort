@@ -1,5 +1,11 @@
 """Parser for Substance Painter's tagged binary documents (magic dd2f7c1b),
-as found in .spp files (paint/document.bin and friends)."""
+as found in .spp files (paint/document.bin and friends).
+
+Painter has written two layouts (docs/SPP_FORMAT.md):
+  format 0: every field carries its name and type byte, objects a null flag;
+  format 1 (newer Painter): each class's field list (names and types) is written
+            once, then referred to by index, and values follow without tags.
+"""
 import struct
 
 MAGIC = b"\xdd\x2f\x7c\x1b"
@@ -32,6 +38,11 @@ FIXED = {
 }
 
 
+# Format 1 fixed-size values: as format 0, but int64 and enums take 4 bytes
+V1_FIXED = {t: struct.Struct(f) for t, f in FIXED.items()}
+V1_FIXED.update({0x09: struct.Struct("<i"), 0x15: struct.Struct("<i"), 0x0c: struct.Struct("<Q")})
+
+
 class Unknown(Exception):
     pass
 
@@ -60,10 +71,83 @@ class Parser:
         return s
 
     def parse_file(self):
-        assert self.d[:4] == MAGIC, "not a Painter document"
+        if self.d[:4] != MAGIC:
+            raise ValueError("not a Painter document")
         self.p = 4
         self.version = (self.u32(), self.u32())
-        return self.value(self.u8())
+        if self.version[0] == 0:
+            return self.value(self.u8())
+        if self.version[0] == 1:
+            return self.v1_file()
+        raise ValueError("unknown Painter document format %d (version %d)" % self.version)
+
+    # --- format 1 ---------------------------------------------------------
+    # Header after the version: u32 root type, u32 number of class schemas.
+    # Object: u32 absolute end offset (0 = null), u32 schema index (0xFFFFFFFF:
+    # a new schema follows, class name + u32 count + (name, u32 type) fields,
+    # numbered in the order they appear), then each field's value, untagged.
+    # A 0x13 list is u32 count + objects; a 0x11 list is u32 count, then (when
+    # not empty) one schema for all items and each item's field values.
+    # int64 (0x09) values shrank to 4 bytes; 0x16 is a 128-bit bit set (channel
+    # masks, which were 0x0c u64 in format 0). Enums (0x15) haven't been seen in
+    # format 1; they're read like 0x09, and the end offsets catch it if that's wrong.
+
+    def v1_file(self):
+        self.schemas = []
+        root = self.u32()
+        self.schema_count = self.u32()
+        return self.v1_value(root)
+
+    def v1_schema(self):
+        i = self.u32()
+        if i == 0xFFFFFFFF:
+            cls = self.name()
+            fields = [(self.name(), self.u32()) for _ in range(self.u32())]
+            self.schemas.append((cls, fields))
+            return self.schemas[-1]
+        if i >= len(self.schemas):
+            raise ValueError("schema %d used before it is defined, at %d" % (i, self.p - 4))
+        return self.schemas[i]
+
+    def v1_fields(self, schema):
+        cls, fields = schema
+        o = Obj(cls)
+        value = self.v1_value
+        for key, t in fields:
+            o[key] = value(t)
+        return o
+
+    def v1_obj(self):
+        end = self.u32()
+        if end == 0:
+            return None
+        o = self.v1_fields(self.v1_schema())
+        if self.p != end:
+            self.warn("%s ended at %d, header says %d" % (o.cls, self.p, end))
+            self.p = end
+        return o
+
+    def v1_value(self, t):
+        s = V1_FIXED.get(t)
+        if s is not None:
+            v = s.unpack_from(self.d, self.p)
+            self.p += s.size
+            return v[0] if len(v) == 1 else v
+        if t in (0x12, 0x14):
+            return self.v1_obj()
+        if t == 0x13:
+            return [self.v1_obj() for _ in range(self.u32())]
+        if t == 0x11:
+            n = self.u32()
+            if not n:
+                return []
+            schema = self.v1_schema()
+            return [self.v1_fields(schema) for _ in range(n)]
+        if t == 0x10:
+            return self.name()
+        if t == 0x16:
+            v = int.from_bytes(self.d[self.p:self.p + 16], "little"); self.p += 16; return v
+        raise Unknown("type 0x%02x at %d" % (t, self.p))
 
     def obj(self):
         flag = self.u8()

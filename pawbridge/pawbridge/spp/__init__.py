@@ -98,6 +98,28 @@ def _needed(name):
     return name in ("paint/document.bin", "paint/scene.assbin") or name.startswith("texture-cache/")
 
 
+def _listed_cache_entries(blobs, entries):
+    """The texture-cache entries Painter lists as current.
+
+    Newer Painter names cache entries by channel bit (format 1 documents), and
+    a project saved by an older Painter first keeps its flag-named entries
+    (1, 128, 8192, ...) next to them. The two schemes share names (1 is Base
+    Color by flag but Height by bit), so only the ones in the folder's "list"
+    count: one 16-byte big-endian channel bit per current entry.
+    """
+    keep = []
+    for k in entries:
+        folder, name = k.rsplit("/", 1)
+        listing = blobs.get(folder + "/list")
+        if listing is None or len(listing) % 16:
+            keep.append(k)  # no usable list: take what's there
+            continue
+        bits = {int.from_bytes(listing[i:i + 16], "big") for i in range(0, len(listing), 16)}
+        if int(name) in bits:
+            keep.append(k)
+    return keep
+
+
 def decode_cache_texture(blob):
     """Texture-cache entry -> float32 array (H, W, C) in its stored units, top row
     first like an image file.
@@ -134,9 +156,9 @@ def is_float_format(internal_format):
 def to_pawpaint_map(channel, kind, arr, is_float=True, srgb=False):
     """Cached channel -> RGBA float32 in PawPaint's conventions.
 
-    is_float: the cache stored floats (signed values, -1..1) rather than
-    normalized integers (0..1). Decided by the stored format, not by the
-    values: a flat float normal map has no negative values either.
+    is_float: the cache stored floats rather than normalized integers, which
+    for height means signed values (-1..1, 0 = flat). Decided by the stored
+    format, not by the values. Normal maps are stored encoded either way.
     srgb: the cache's format is an sRGB one (its values are sRGB-encoded).
     Colour channels are converted to what PawPaint keeps: sRGB for Base Color,
     linear for the rest.
@@ -156,10 +178,13 @@ def to_pawpaint_map(channel, kind, arr, is_float=True, srgb=False):
         v = np.clip(0.5 + 0.5 * v if is_float else v, 0, 1)
         return np.dstack([v, v, v, one])
     if kind == "vector":
-        n = arr[..., :3] if c >= 3 else np.dstack([arr[..., :1]] * 3)
-        if is_float:
-            n = n * 0.5 + 0.5
-        return np.dstack([np.clip(n, 0, 1), one])
+        # Stored encoded, float formats too: flat is (0.5, 0.5, 1). A detailed
+        # map has no negative values, and its x and y centre on 0.5. Texels no
+        # layer wrote (alpha 0, all zero) are flat.
+        n = np.clip(arr[..., :3] if c >= 3 else np.dstack([arr[..., :1]] * 3), 0, 1)
+        if c == 4:
+            n = np.where((arr[..., 3] <= 0)[..., None], np.array([0.5, 0.5, 1.0], np.float32), n)
+        return np.dstack([n.astype(np.float32), one])
     v = np.clip(arr[..., 0], 0, 1)
     return np.dstack([v, v, v, one])
 
@@ -219,7 +244,7 @@ def _actions(stack):
 def _describe(act):
     kind = act.cls.replace("DataAction", "")
     if kind == "Paint":
-        return "%d brush stroke(s)" % len(act.get("strokes", []) or [])
+        return "%d brush stroke(s)" % (len(act.get("strokes") or []) + len(act.get("strokes3D") or []))
     if kind == "Decal":
         return "polygon fill (%d click(s))" % len(act.get("hits", []) or [])
     if kind == "Fill":
@@ -242,6 +267,7 @@ class SppMaterial:
         self.channel_flags = [c["type"] for c in stack.get("channels", [])] if stack else []
         self.layers = [SppLayerInfo(o, self.channel_flags) for o in stack["stack"].get("items", [])] if stack else []
         self.cached = {}   # PawPaint channel id -> RGBA float32
+        self.cache_keys = {}  # PawPaint channel id -> the texture-cache dataset it was read from
         self.uv_tiles = obj.get("useUVTiles", False)
 
 
@@ -252,7 +278,22 @@ class SppProject:
         blobs = open_container(path, _needed)
         if "paint/document.bin" not in blobs:
             raise SppError("not a Substance Painter project (no paint/document.bin)")
-        doc = Parser(blobs["paint/document.bin"]).parse_file()
+        parser = Parser(blobs["paint/document.bin"])
+        try:
+            doc = parser.parse_file()
+        except Exception as e:
+            raise SppError("couldn't read this project's layer stack (Painter document format %s): %s"
+                           % (".".join(map(str, getattr(parser, "version", ()))) or "?", e))
+        # Format 1 numbers a channel by its bit (albedo 0, metallic 13), format 0
+        # by the flag 1 << bit. Flags are used from here on. Channel masks
+        # (channelTypes) are bit sets in both.
+        by_bit = parser.version[0] >= 1
+        if by_bit:
+            for m in doc.get("materials", []) or []:
+                for st in m.get("stacks") or []:
+                    for c in (st.get("channels") or []) if isinstance(st, Obj) else []:
+                        if isinstance(c.get("type"), int) and 0 <= c["type"] < 128:
+                            c["type"] = 1 << c["type"]
         self.materials = [SppMaterial(m) for m in doc.get("materials", [])]
         # Mesh, and the scene's own material list its meshes point into
         self.meshes, self.scene_materials = [], []
@@ -268,10 +309,13 @@ class SppProject:
         for m in self.materials:
             prefix = "texture-cache/%s/" % m.uid
             entries = [k for k in blobs if k.startswith(prefix) and k.rsplit("/", 1)[-1].isdigit()]
+            if by_bit:
+                entries = _listed_cache_entries(blobs, entries)
             for k in sorted(entries):
-                flag = int(k.rsplit("/", 1)[-1])
+                n = int(k.rsplit("/", 1)[-1])
+                flag = (1 << n if n < 128 else 0) if by_bit else n
                 if flag not in CHANNEL_FLAGS:
-                    self.warnings.append("%s: unknown cached channel %d" % (m.name, flag))
+                    self.warnings.append("%s: unknown cached channel %d" % (m.name, n))
                     continue
                 cid, kind = CHANNEL_FLAGS[flag]
                 try:
@@ -279,6 +323,7 @@ class SppProject:
                     m.cached[cid] = to_pawpaint_map(cid, kind, arr,
                                                     is_float_format(meta.get("internalFormat")),
                                                     meta.get("internalFormat") in SRGB_FORMATS)
+                    m.cache_keys[cid] = k
                 except Exception as e:
                     self.warnings.append("%s: couldn't decode cached %s: %s" % (m.name, cid, e))
             missing = [CHANNEL_FLAGS[f][0] for f in m.channel_flags

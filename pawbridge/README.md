@@ -46,7 +46,7 @@ Painter's **PSD export** writes one layered PSD per channel, with each layer's r
 - **Linux:** `PawBridge-<version>-x86_64.AppImage`. Make it executable (`chmod +x`, or the file's Properties), then run it. It works on any x86-64 distribution with glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, Fedora 32+, Arch), which covers everywhere PawPaint runs. If it says FUSE is missing, run it with `--appimage-extract-and-run`, or install `libfuse2`.
 - **Windows:** `PawBridge-<version>.exe`. Double-click it. It's a single file that unpacks itself on start, so the first window takes a few seconds.
 
-Both run the command line too: `./PawBridge-1.0.0-x86_64.AppImage convert MyProject.spp out_folder`, or `PawBridge-1.0.0.exe convert ...` in a terminal.
+Both run the command line too: `./PawBridge-1.0.1-x86_64.AppImage convert MyProject.spp out_folder`, or `PawBridge-1.0.1.exe convert ...` in a terminal.
 
 **PawPaint's importer** comes with the app: **Help > Install PawPaint Plugin...** copies `substance_import.lua` into PawPaint's `scripts` folder, which it finds in your Steam libraries. Then restart PawPaint and pick the script to run at startup if **Plugins > Substance Import...** isn't there yet.
 

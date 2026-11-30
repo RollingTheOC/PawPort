@@ -79,6 +79,8 @@ def mapping(sp, material):
         return out
     for ch, img in material.cached.items():
         w, h = img.shape[1], img.shape[0]
+        if near_border(material.name, own, w, h).mean() < 1e-4:
+            continue  # its islands fill the whole texture (hair cards): no borders to line up with
         mine = on_border(img[..., 0], near_border(material.name, own, w, h))
         best = max(on_border(img[..., 0], near_border(o.name, meshes_of(sp, o), w, h)) for o in others)
         out[ch] = (mine, best)

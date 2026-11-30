@@ -235,15 +235,10 @@ def targets(material, blobs):
     """{channel: float32 HxWxN in PawPaint stored units} from the cache, plus the
     quantization step per channel (how close counts as equal)."""
     out, step = {}, {}
-    prefix = "texture-cache/%s/" % material.uid
-    for k, blob in blobs.items():
-        if not k.startswith(prefix) or not k.rsplit("/", 1)[-1].isdigit():
-            continue
-        flag = int(k.rsplit("/", 1)[-1])
-        if flag not in CHANNEL_FLAGS:
-            continue
-        cid, kind = CHANNEL_FLAGS[flag]
-        if kind == "vector":
+    for cid, k in material.cache_keys.items():   # the entries SppProject read (names differ by format)
+        kind = CHANNEL_KINDS.get(cid, "scalar")
+        blob = blobs.get(k)
+        if blob is None or kind == "vector":
             continue   # normals don't help tell layers apart and are written as they are
         a, fmt = decode_raw(blob)
         if a.dtype == np.uint8:

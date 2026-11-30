@@ -19,9 +19,11 @@ These notes were worked out from one real project file saved by Painter (2026 bu
 
 ## Painter tagged binary (`dd 2f 7c 1b`)
 
-Little-endian. Header: magic `dd2f7c1b`, `u32 0`, `u32 version (0x50)`, then one value.
+Little-endian. Header: magic `dd2f7c1b`, `u32 format`, `u32 version`, then the root value. Painter has written two formats:
+- **Format 0** (version 0x50 in the samples it was worked out from): every value is tagged, as below.
+- **Format 1** (newer Painter, version 0x5b in a late-2026 project): each class's field list is written once and values are untagged. See [Format 1](#format-1) below.
 
-Each value is a **type byte** followed by its payload:
+In format 0, each value is a **type byte** followed by its payload:
 
 | Type | Payload |
 |---|---|
@@ -41,6 +43,25 @@ Each value is a **type byte** followed by its payload:
 | `0x15` | enum (int64) |
 
 **End offsets are absolute file positions.** They make the format self-checking: the parser verifies every object and list ends where its header says. All 10 Painter-format files in the sample parse with zero mismatches.
+
+### Format 1
+
+The header goes on with `u32` root type (`0x12`) and `u32` number of class schemas. Values are written without type bytes. Their types come from the class schema:
+
+| Type | Payload (where it differs from format 0) |
+|---|---|
+| `0x12`, `0x14` | object: `u32` absolute end offset (**0 = null**), `u32` schema index, field values in schema order. Schema index `0xFFFFFFFF` means a new schema follows first: `u32 len` + class name, `u32` field count, then per field `u32 len` + name and `u32` type. Schemas are numbered in the order they appear. |
+| `0x13` | list of objects: `u32` count, then that many objects as above |
+| `0x11` | array of same-class items (`perChannelBlending`, `additionalMaps`): `u32` count, then, if not empty, one schema index (or new schema) for all items, then each item's field values with no end offset |
+| `0x09` | int32 (int64 in format 0) |
+| `0x16` | 128-bit little-endian bit set: channel masks (`channelTypes`), which were `u64` in format 0 |
+| others | as in format 0 (`0x0c` stays u64, bools 1 byte) |
+
+A 51 MB document with 47 schemas and about 9 million values parses with every object ending at its stated offset.
+
+Channels are numbered by **bit** in format 1 (`DataChannel.type`: 0 BaseColor, 1 Height, 4 Emissive, 7 Roughness, 13 Metallic, 22 Normal), where format 0 has the flag `1 << bit`. Masks (`channelTypes`) use the same bits in both. PawBridge converts format 1 numbers to flags after parsing.
+
+Format 1 also adds fields (`DataChannel.backgroundColor`, `DataMaterialStack.shaderModel`, `DataActionPaint.strokes3D`, and others) and classes (`DataActionEraser`, `DataActionSmudge`, `DataSourceBitmap`). Erasers and smudges are their own actions rather than `DataActionPaint`.
 
 ### Document structure
 
@@ -90,12 +111,16 @@ Painter blends colours as **linear** values: fill colours are stored linear, and
 
 ## Texture cache: Painter's final result
 
-`texture-cache/<sceneMaterialUID>/<stack hash>/<channel flag>` holds:
+`texture-cache/<sceneMaterialUID>/<stack hash>/<channel>` holds the following. `<channel>` is the channel flag for format 0 documents and the channel bit for format 1.
 1. a `QDataStream` `QVariantMap` `{width, height, internalFormat (GL enum), bufferSize, compression: "lz4", version}`;
 2. a `u32` compressed size;
 3. an **LZ4 block**: the texture's pixels in **OpenGL row order, bottom row (v = 0) first**. Image files start at the top, so the rows must be flipped. In a second sample project (4096², 9 meshes), the unflipped roughness and height edges fell on UV island borders only at chance level (2.4–2.6%, against 2.7% of the texture being border). Flipped, 10.6–11.2% did.
 
 The same folder holds a `list` dataset, and `texture-cache/header` is a `QDataStream` map (`version` 3, `version.minor` 2 in that sample).
+
+In format 1 projects, `list` is one 16-byte big-endian channel bit per current entry. A project last saved by an older Painter keeps its flag-named entries next to the new bit-named ones, and the names overlap: `1` is BaseColor by flag but Height by bit. In the late-2026 sample, Hair's folder has `0` (current BaseColor) and `1` (the stale BaseColor, same size), and its `list` names only `0`. So PawBridge only reads entries that `list` names.
+
+Normal maps are stored **encoded**, flat being (0.5, 0.5, 1), in `GL_RGBA16F` too. A detailed normal channel (format 1 sample) has x and y between 0.10 and 0.95 centred on 0.5, with no negative values. Texels no layer wrote are all zero, alpha included, and count as flat.
 
 Sample formats:
 - BaseColor: `GL_SRGB8_ALPHA8` (35907)

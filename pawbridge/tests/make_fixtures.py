@@ -73,11 +73,15 @@ def _srgb(x):
     return np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4) - 0.055)
 
 
-def build_spp(path, size=64):
+def build_spp(path, size=64, fmt=0):
     """A small Painter project made with sppwriter: texture sets Body, Head and
     'Eye Glass' (a name with a space), cached channels including a float normal
     map and a Specular colour channel, meshes (Head's has no normals) and a
     resource that PawBridge shouldn't read.
+
+    fmt=1 writes it as newer Painter does: a format 1 document, cache entries
+    named by channel bit with a "list" of the current ones, and stale entries
+    left from an older save (named by flag; "1" there is Base Color, by bit Height).
 
     Body's cached result is Painter's composite of a known stack, worked out the
     way Painter does it (linear colour, a Multiply at 50%, signed height), so the
@@ -100,8 +104,14 @@ def build_spp(path, size=64):
     height = np.dstack([0.4 * scratches, np.zeros_like(xx)]).astype(np.float16)
     spec = u8(np.dstack([np.full_like(xx, 0.04), np.full_like(xx, 0.5), np.full_like(xx, 0.9)]))
     rough = u8(np.dstack([np.full_like(xx, 0.6), np.zeros_like(xx)]))
-    flat_normal = np.zeros((size, size, 4), np.float16)
-    flat_normal[..., 2] = flat_normal[..., 3] = 1.0
+    # Painter stores normals encoded (flat = 0.5, 0.5, 1) in float formats too;
+    # a tilted strip on top, and a corner no layer wrote (all zero), which is flat.
+    normal = np.zeros((size, size, 4), np.float16)
+    normal[...] = (0.5, 0.5, 1.0, 1.0)
+    normal[:size // 4] = (0.75, 0.5, 0.95, 1.0)
+    normal[size // 2:, size // 2:] = 0
+    want_normal = np.full((size, size, 3), (128, 128, 255), np.uint8)
+    want_normal[:size // 4] = (191, 128, 242)
     log2 = int(np.log2(size))
     BC, H, SPEC, R, M, N = 1, 2, 4, 128, 8192, 4194304
     doc = SW.document(SW.Obj("DataDocument", materials=[
@@ -116,7 +126,7 @@ def build_spp(path, size=64):
         ]),
         SW.material("Head", 2222, log2, [BC], [SW.layer("Skin", [SW.uniform_fill(BC, (0.9, 0.6, 0.5))])]),
         SW.material("Eye Glass", 3333, log2, [BC], []),
-    ]))
+    ]), fmt=fmt)
     blobs = {
         "paint/document.bin": doc,
         # The scene lists its materials in another order than the texture sets, as real
@@ -130,14 +140,29 @@ def build_spp(path, size=64):
         "texture-cache/1111/a1/2": SW.cache_texture(height, SW.RG16F),
         "texture-cache/1111/a1/4": SW.cache_texture(spec, SW.RGB8),
         "texture-cache/1111/a1/128": SW.cache_texture(rough, SW.RG8),
-        "texture-cache/1111/a1/4194304": SW.cache_texture(flat_normal, SW.RGBA16F),
+        "texture-cache/1111/a1/4194304": SW.cache_texture(normal, SW.RGBA16F),
         "texture-cache/2222/b2/1": SW.cache_texture(head_bc, SW.SRGB8_ALPHA8),
         "texture-cache/3333/c3/1": SW.cache_texture(bc, SW.SRGB8_ALPHA8),
         "resources/0123456789abcdef.sbsar": os.urandom(65536),
     }
+    if fmt == 1:
+        stale = {k: v for k, v in blobs.items() if k.startswith("texture-cache/")}
+        for k in stale:
+            del blobs[k]
+        for k, v in stale.items():   # by channel bit
+            folder, flag = k.rsplit("/", 1)
+            blobs["%s/%d" % (folder, int(flag).bit_length() - 1)] = v
+        for folder in {k.rsplit("/", 1)[0] for k in stale}:
+            blobs[folder + "/list"] = SW.cache_list(sorted(int(k.rsplit("/", 1)[1]) for k in blobs
+                                                           if k.startswith(folder + "/")))
+        # Left over from a save by an older Painter, named by flag and not listed
+        green = u8(np.dstack([np.zeros_like(xx), np.ones_like(xx), np.zeros_like(xx), np.ones_like(xx)]))
+        blobs["texture-cache/2222/b2/1"] = SW.cache_texture(green, SW.SRGB8_ALPHA8)
+        blobs["texture-cache/1111/a1/128"] = SW.cache_texture(u8(np.dstack([np.full_like(xx, 0.1),
+                                                                            np.zeros_like(xx)])), SW.RG8)
     SW.write(path, blobs)
     return {"bc": bc, "head_bc": head_bc, "height": height.astype(np.float32)[..., 0], "spec": spec,
-            "rough": rough[..., 0], "masks": {"Scratches": scratches, "Grime": grime}}
+            "rough": rough[..., 0], "normal": want_normal, "masks": {"Scratches": scratches, "Grime": grime}}
 
 
 def build_spp_folders(path, size=64):

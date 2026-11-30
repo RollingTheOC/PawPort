@@ -133,17 +133,21 @@ def check_regressions(tmp):
     print("regressions OK")
 
 
-def check_spp(tmp, plugin_dir):
-    """A synthetic .spp (tests/sppwriter.py) read, exported and imported."""
+def check_spp(tmp, plugin_dir, fmt=0):
+    """A synthetic .spp (tests/sppwriter.py) read, exported and imported. fmt: the
+    Painter document format (0 older Painter, 1 newer, with its cache naming)."""
     from pawbridge.psdstack import project_from_spp
     from pawbridge.spp import _needed, open_container
     from pawbridge.spp.sppdoc import Parser
+    tmp = os.path.join(tmp, "spp_format%d" % fmt)
+    os.makedirs(tmp, exist_ok=True)
     path = os.path.join(tmp, "check.spp")
-    want = fx.build_spp(path)
+    want = fx.build_spp(path, fmt=fmt)
     blobs = open_container(path)
     doc = Parser(blobs["paint/document.bin"])
     doc.parse_file()
     assert doc.p == len(blobs["paint/document.bin"]) and not doc.warnings  # writer and reader agree
+    assert doc.version[0] == fmt, doc.version
     assert not any(k.startswith("resources/") for k in open_container(path, _needed))
 
     proj = project_from_spp(path)
@@ -152,6 +156,12 @@ def check_spp(tmp, plugin_dir):
     # name), whose order differs from the texture sets': by position all three would be wrong.
     sp = proj.spp
     assert [sp.material_name_of_mesh(m) for m in sp.meshes] == ["Body", "Head", "Eye Glass"]
+    # Only the cache entries Painter lists count (format 1 projects keep stale ones from older saves)
+    assert {m.name: sorted(m.cached) for m in sp.materials} == {
+        "Body": ["albedo", "height", "normal", "roughness", "specular"], "Head": ["albedo"],
+        "Eye Glass": ["albedo"]}, {m.name: sorted(m.cached) for m in sp.materials}
+    head = next(m for m in sp.materials if m.name == "Head")
+    assert np.abs(head.cached["albedo"][..., :3] * 255 - want["head_bc"][..., :3]).max() < 0.5
     assert [p.material for p in mesh.from_spp(sp).parts] == ["Body", "Head", "Eye Glass"]
     from pawbridge.spp import assbin
     import sppwriter as SW
@@ -180,7 +190,7 @@ def check_spp(tmp, plugin_dir):
     assert (np.asarray(png(L["channels"]["albedo"]).convert("RGBA")) == want["bc"]).all()
     assert (np.asarray(png(L["channels"]["specular"]).convert("RGB")) == want["spec"]).all()
     assert (np.asarray(png(L["channels"]["roughness"]).convert("L")) == want["rough"]).all()
-    assert (np.asarray(png(L["channels"]["normal"]).convert("RGB")) == (128, 128, 255)).all()
+    assert (np.asarray(png(L["channels"]["normal"]).convert("RGB")) == want["normal"]).all()
     height = read_png16(os.path.join(out, "Body", L["channels"]["height"]))[..., 0]
     assert np.abs(height - (0.5 + 0.5 * want["height"])).max() < 2 / 65535.0
 
@@ -470,6 +480,7 @@ def main():
     check_regressions(tmp)
     check_sim(tmp)
     check_spp(tmp, plugin_dir)
+    check_spp(tmp, plugin_dir, fmt=1)
     check_spp_folders(tmp)
     print("ALL PAWBRIDGE TESTS PASSED (files in %s)" % tmp)
 

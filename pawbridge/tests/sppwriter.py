@@ -100,12 +100,124 @@ class _Doc:
             b += struct.pack(FIXED[t], *(v if isinstance(v, tuple) else (v,)))
 
 
-def document(root):
-    """Painter tagged-binary file holding one root value."""
+def document(root, fmt=0):
+    """Painter tagged-binary file holding one root value, in format 0 (older
+    Painter) or format 1 (newer Painter). Channels are given by flag either way;
+    format 1 stores them by bit, as Painter does."""
+    if fmt == 1:
+        return _DocV1().file(root)
     d = _Doc()
     d.b += MAGIC + struct.pack("<II", 0, 0x50)
     d.put(root)
     return bytes(d.b)
+
+
+# Lists Painter writes as arrays of same-class items sharing one schema (0x11 in format 1)
+STRUCT_LISTS = ("perChannelBlending", "additionalMaps")
+
+
+class _DocV1:
+    """Format 1: class schemas (field names and types) written once and then
+    referred to by index; values untagged; 4-byte ints; 128-bit channel masks."""
+
+    def __init__(self):
+        self.b = bytearray()
+        self.schemas = {}
+
+    def name(self, s):
+        e = s.encode("utf-8")
+        self.b += struct.pack("<I", len(e)) + e
+
+    def file(self, root):
+        self.b += MAGIC + struct.pack("<II", 1, 0x5b) + struct.pack("<II", 0x12, 0)
+        self.obj(root)
+        struct.pack_into("<I", self.b, 16, len(self.schemas))
+        return bytes(self.b)
+
+    @staticmethod
+    def typed(cls, key, v):
+        """(type, value) for a field, converting format 0 channel flags to format 1."""
+        if key == "channelTypes":
+            return 0x16, int(v.v if isinstance(v, Typed) else v)
+        if cls == "DataChannel" and key == "type":
+            flag = int(v.v if isinstance(v, Typed) else v)
+            return 0x09, flag.bit_length() - 1
+        if isinstance(v, Typed):
+            return (0x09 if v.t == 0x15 else v.t), v.v
+        if isinstance(v, Obj) or v is None:
+            return 0x12, v
+        if isinstance(v, list):
+            return (0x11 if key in STRUCT_LISTS else 0x13), v
+        if isinstance(v, str):
+            return 0x10, v
+        if isinstance(v, bool):
+            return 0x0a, v
+        if isinstance(v, int):
+            return 0x05, v
+        if isinstance(v, float):
+            return 0x01, v
+        if isinstance(v, tuple):
+            return {2: 0x02, 3: 0x03, 4: 0x04}[len(v)], v
+        raise TypeError("can't write %r" % (v,))
+
+    def schema(self, o):
+        """Writes o's schema (or its index) and returns its fields as (key, type, value)."""
+        fields = [(k,) + self.typed(o.cls, k, v) for k, v in o.fields.items()]
+        key = (o.cls, tuple((k, t) for k, t, _ in fields))
+        if key in self.schemas:
+            self.b += struct.pack("<I", self.schemas[key])
+        else:
+            self.schemas[key] = len(self.schemas)
+            self.b += struct.pack("<I", 0xFFFFFFFF)
+            self.name(o.cls)
+            self.b += struct.pack("<I", len(fields))
+            for k, t, _ in fields:
+                self.name(k)
+                self.b += struct.pack("<I", t)
+        return fields
+
+    def obj(self, o):
+        if o is None:
+            self.b += struct.pack("<I", 0)
+            return
+        at = len(self.b)
+        self.b += b"\0\0\0\0"                 # absolute end offset, patched below
+        for _, t, v in self.schema(o):
+            self.value(t, v)
+        struct.pack_into("<I", self.b, at, len(self.b))
+
+    def value(self, t, v):
+        b = self.b
+        if t in (0x12, 0x14):
+            self.obj(v)
+        elif t == 0x13:
+            b += struct.pack("<I", len(v))
+            for o in v:
+                self.obj(o)
+        elif t == 0x11:
+            b += struct.pack("<I", len(v))
+            if v:
+                shape = [(k, t2) for k, t2, _ in self.schema(v[0])]
+                for o in v:
+                    fields = [(k,) + self.typed(o.cls, k, w) for k, w in o.fields.items()]
+                    assert [(k, t2) for k, t2, _ in fields] == shape, "items of one list share a schema"
+                    for _, t2, w in fields:
+                        self.value(t2, w)
+        elif t == 0x10:
+            self.name(v)
+        elif t == 0x09:
+            b += struct.pack("<i", v)
+        elif t == 0x0c:
+            b += struct.pack("<Q", v)
+        elif t == 0x16:
+            b += int(v).to_bytes(16, "little")
+        else:
+            b += struct.pack(FIXED[t], *(v if isinstance(v, tuple) else (v,)))
+
+
+def cache_list(bits):
+    """A texture-cache folder's "list" (format 1): the current entries' channel bits."""
+    return b"".join(int(n).to_bytes(16, "big") for n in bits)
 
 
 def assbin(meshes, materials=()):
