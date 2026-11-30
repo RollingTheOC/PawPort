@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>PawBridge</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="PureHDF" Version="2.2.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- PawPaint's importer for the bundles; Help > Install PawPaint Plugin... writes it out -->
+    <EmbeddedResource Include="../../../pawpaint-plugin/pawpaint/scripts/substance_import.lua" LogicalName="substance_import.lua" />
+  </ItemGroup>
+</Project>
