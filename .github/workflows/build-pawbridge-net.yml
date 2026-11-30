@@ -1,0 +1,60 @@
+# PawBridge 2 (.NET): tests on Windows and Linux, then the Windows exe and the AppImage.
+# Runs on pushes to the pawbridge-next branch, and from the Actions tab.
+name: Build PawBridge (.NET)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [pawbridge-next]
+    paths: ["pawbridge-net/**", "pawpaint-plugin/pawpaint/scripts/**", ".github/workflows/build-pawbridge-net.yml"]
+
+env:
+  PAWBRIDGE_SYSTEM_DOTNET: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Tests (core, and the window on Avalonia's headless platform)
+        run: dotnet run --project pawbridge-net/tests/PawBridge.Tests -c Release
+      - name: Build PawBridge.exe
+        shell: bash
+        run: sh pawbridge-net/packaging/build_windows.sh
+      - name: Check the exe converts a project
+        shell: bash
+        run: |
+          exe=$(ls pawbridge-net/dist/*.exe)
+          dotnet run --project pawbridge-net/tests/PawBridge.Tests -c Release -- --only fixtures --out fixtures
+          "./$exe" convert fixtures/robot.spp out
+          test -f out/substance_export.json && test -f out/model.obj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PawBridge-Windows
+          path: pawbridge-net/dist/*.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Tests
+        run: dotnet run --project pawbridge-net/tests/PawBridge.Tests -c Release
+      - name: Build the AppImage
+        run: sh pawbridge-net/packaging/build_appimage.sh
+      - name: Check the AppImage converts a project
+        run: |
+          dotnet run --project pawbridge-net/tests/PawBridge.Tests -c Release -- --only fixtures --out fixtures
+          APPIMAGE_EXTRACT_AND_RUN=1 ./pawbridge-net/dist/*.AppImage convert fixtures/robot.spp out
+          test -f out/substance_export.json && test -f out/model.obj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PawBridge-AppImage
+          path: pawbridge-net/dist/*.AppImage

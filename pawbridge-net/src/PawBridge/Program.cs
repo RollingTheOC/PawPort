@@ -7,7 +7,7 @@ namespace PawBridge.App;
 /// PawPaint layer bundles.
 ///   PawBridge [--psd DIR] [--spp FILE] [--model FILE]      open the app
 ///   PawBridge convert PSD_DIR|FILE.spp OUT_DIR             no window</summary>
-static class Program
+public static class Program
 {
     public static GuiOptions Options = new();
 
@@ -61,7 +61,7 @@ static class Program
     }
 }
 
-sealed class GuiOptions
+public sealed class GuiOptions
 {
     public string? Psd, Spp, Model, Screenshot;
     public List<string> Hide = [];

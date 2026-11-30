@@ -3,6 +3,8 @@
 # package cache and the SDK's own files under build/ too, so nothing lands in ~.
 #   ./dotnet.sh build, ./dotnet.sh run --project src/PawBridge, ...
 set -eu
+# CI (and anyone with a .NET 10 SDK installed) can use theirs instead.
+[ -n "${PAWBRIDGE_SYSTEM_DOTNET:-}" ] && exec dotnet "$@"
 HERE=$(cd "$(dirname "$0")" && pwd)
 SDK=$HERE/build/dotnet
 if [ ! -x "$SDK/dotnet" ]; then

@@ -628,9 +628,7 @@ public static class SppImport
             var node = new LayerNode(leaf.Name, false, parent) { Rebuilt = true };
             node.Visible = node.UserVisible = leaf.Obj.GetBool("enabled", true);
             var info = leaf.Synthetic ? "" : new SppLayerInfo(leaf.Obj, material.ChannelFlags).Summary();
-            var parts = new List<string> { info };
-            parts.AddRange(leaf.Notes);
-            node.Note = info.Length > 0 || leaf.Notes.Count > 0 ? string.Join("; ", parts) : "";
+            node.Note = string.Join("; ", new[] { info }.Concat(leaf.Notes).Where(x => x.Length > 0));
             if (leaf.Values.Count == 0)
             {
                 node.Reference = true;

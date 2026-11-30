@@ -11,7 +11,8 @@ namespace PawBridge.Tests;
 /// the checks on real projects (RealSpp).
 ///     PawBridge.Tests                     all tests, files in a new temp folder
 ///     PawBridge.Tests --spp FILE.spp ...  also check real Painter projects
-///     PawBridge.Tests --only gui|core     one group</summary>
+///     PawBridge.Tests --only gui|core     one group
+///     PawBridge.Tests --only fixtures --out DIR   only write the test files</summary>
 static class Program
 {
     static int failures;
@@ -29,14 +30,20 @@ static class Program
     static int Main(string[] args)
     {
         var real = new List<string>();
-        string? only = null;
+        string? only = null, outDir = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--spp" && i + 1 < args.Length) real.Add(args[++i]);
             else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+            else if (args[i] == "--out" && i + 1 < args.Length) outDir = args[++i];
         }
-        var tmp = Path.Combine(Path.GetTempPath(), "pawbridge_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        var tmp = outDir ?? Path.Combine(Path.GetTempPath(), "pawbridge_tests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(tmp);
+        if (only == "fixtures")   // just write the test files (for checking a build by hand or in CI)
+        {
+            MakeFixtures.Write(tmp);
+            return 0;
+        }
         var groups = new List<(string Name, Action Run)>();
         if (only is null or "core")
         {
@@ -121,7 +128,7 @@ static class CoreTests
 
     public static void Run(string tmp)
     {
-        Fx.Main(tmp);
+        Fx.Write(tmp);
         var psdDir = Path.Combine(tmp, "psd");
 
         // File names

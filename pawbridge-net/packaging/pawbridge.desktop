@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PawBridge
+Comment=Bring Substance 3D Painter projects and PSD exports into PawPaint
+Exec=PawBridge %f
+Icon=pawbridge
+Terminal=false
+Categories=Graphics;3DGraphics;

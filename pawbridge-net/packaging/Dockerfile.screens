@@ -1,0 +1,7 @@
+# A clean Linux desktop-less system for looking at PawBridge: a virtual X server and
+# Mesa's software OpenGL, so screenshots (3D view included) need no real screen.
+FROM debian:bookworm-slim
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        xvfb xauth libgl1 libegl1 libgl1-mesa-dri libx11-6 libx11-xcb1 libice6 libsm6 libxrandr2 libxi6 \
+        libxcursor1 libxext6 libxrender1 libfontconfig1 fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*

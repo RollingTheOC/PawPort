@@ -41,7 +41,7 @@ static class MakeFixtures
         ["grime"] = [0.45, 0.32, 0.2], ["glow"] = [1.0, 0.8, 0.3],
     };
 
-    public static void Main(string outDir)
+    public static void Write(string outDir)
     {
         var d = Path.Combine(outDir, "psd");
         Directory.CreateDirectory(d);
