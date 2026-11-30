@@ -103,7 +103,7 @@ def pawpaint_composite(bundle_dir, manifest, chan, default):
     layers = manifest["layers"]
     base = fake_sp._full(default)
 
-    def over(out, L, ch):
+    def over(out, L, ch, k):
         rel = L.get("channels", {}).get(ch)
         if not rel:
             return out
@@ -113,20 +113,20 @@ def pawpaint_composite(bundle_dir, manifest, chan, default):
         ov = L.get("channelOverrides", {}).get(ch, {})
         op = ov.get("opacity", L.get("opacity", 1.0))
         mode = ov.get("blendMode", L.get("blendMode", "Normal"))
-        a = a * op
+        a = a * op * k
         a = a[..., None] if out.ndim == 3 else a
         tgt = out * v if mode == "Multiply" else v
         return out + (tgt - out) * a
 
-    def run(parent, out):
+    def run(parent, out, k=1.0):
+        # PawPaint folders pass their layers through, the folder's opacity applied to each.
         for i, L in enumerate(layers, start=1):
             if L.get("parent") != parent or L.get("visible") is False:
                 continue
             if L["type"] == "Folder":
-                inner = run(i, out)
-                out = out + (inner - out) * L.get("opacity", 1.0)
+                out = run(i, out, k * L.get("opacity", 1.0))
             else:
-                out = over(out, L, chan)
+                out = over(out, L, chan, k)
         return out
     return run(None, base)
 
@@ -190,6 +190,13 @@ def main():
     pb.export_project(flat_dir, mode="flattened", log=lambda m: None)
     fman = json.load(open(os.path.join(flat_dir, "Body", "manifest.json")))
     assert len(fman["layers"]) == 1 and "albedo" in fman["layers"][0]["channels"]
+    # A folder with a mode is exported Normal, and its layers take the mode: PawPaint
+    # would blend a Multiply folder over the whole texture, blackening the rest.
+    inner = fake_sp.Node("Inner", NT.GroupLayer, [fake_sp.Node("Leaf")])
+    outer = fake_sp.Node("Outer", NT.GroupLayer, [inner])
+    outer.group_mode = BM.Multiply
+    assert pb.folder_blend([outer, inner, inner.children[0]]) == "Multiply"
+    assert pb.folder_blend([inner, inner.children[0]]) is None
     print("exports run:", fake_sp.STATE["exports"])
     print("OK bridge ->", out_dir)
 

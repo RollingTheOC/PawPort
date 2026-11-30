@@ -1,0 +1,44 @@
+# Builds the PawBridge AppImage (Linux) and PawBridge.exe (Windows).
+# Run it from the Actions tab, or push a tag like v1.0.0.
+name: Build PawBridge
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the AppImage (in a Debian 11 container)
+        run: sh pawbridge/packaging/build_appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PawBridge-AppImage
+          path: pawbridge/dist/*.AppImage
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r pawbridge/packaging/requirements-build.txt
+      - name: Build PawBridge.exe
+        env:
+          PAWBRIDGE_ONEFILE: "1"
+        run: python -m PyInstaller --noconfirm --distpath pawbridge/dist --workpath pawbridge/build/windows pawbridge/packaging/pawbridge.spec
+      - name: Check it converts a project
+        shell: bash
+        run: |
+          python pawbridge/tests/make_fixtures.py fixtures
+          ./pawbridge/dist/PawBridge.exe convert fixtures/robot.spp out
+          test -f out/substance_export.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PawBridge-Windows
+          path: pawbridge/dist/PawBridge.exe

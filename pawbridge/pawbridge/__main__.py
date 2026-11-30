@@ -20,12 +20,19 @@ def convert(argv):
     p.add_argument("--hide", action="append", default=[], help="hide a layer by name (repeatable)")
     p.add_argument("--normal", choices=["opengl", "directx"], help="normal map convention")
     p.add_argument("--materials", help="TextureSet=Material,... names to use in PawPaint")
+    p.add_argument("--no-model", action="store_true", help="for an .spp, don't write model.obj")
+    p.add_argument("--flat", action="store_true",
+                   help="for an .spp, export Painter's final result as one layer instead of rebuilding its layers")
     a = p.parse_args(argv)
     if a.psd_dir.lower().endswith(".spp"):
+        if not os.path.isfile(a.psd_dir):
+            p.error("no such file: " + a.psd_dir)
         from .psdstack import project_from_spp
-        proj = project_from_spp(a.psd_dir)
-    else:
+        proj = project_from_spp(a.psd_dir, layers=not a.flat, log=print)
+    elif os.path.isdir(a.psd_dir):
         proj = Project.from_folder(a.psd_dir)
+    else:
+        p.error("%s is neither a folder of PSD exports nor an .spp file" % a.psd_dir)
     for w in proj.warnings:
         print("warning:", w)
     if not proj.sets:
@@ -39,7 +46,8 @@ def convert(argv):
         if "=" in pair:
             k, v = pair.split("=", 1)
             names[k.strip()] = v.strip()
-    bundle.export_project(proj, a.out_dir, names, a.skip_hidden, a.normal)
+    bundle.export_project(proj, a.out_dir, names, a.skip_hidden, a.normal, write_model=not a.no_model,
+                          spp_layers=not a.flat)
     return 0
 
 
@@ -62,7 +70,13 @@ def gui(argv):
     from PySide6 import QtCore, QtGui, QtWidgets
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("PawBridge")
+    app.setOrganizationName("PawPort")
     app.setStyle("Fusion")
+    from .resources import icon_file
+    if icon_file():
+        app.setWindowIcon(QtGui.QIcon(icon_file()))
+    from .viewer3d import configure_pyopengl
+    configure_pyopengl(app.platformName())  # before anything imports OpenGL
     pal = QtGui.QPalette()
     for role, c in ((QtGui.QPalette.Window, (45, 47, 52)), (QtGui.QPalette.WindowText, (225, 225, 225)),
                     (QtGui.QPalette.Base, (32, 34, 38)), (QtGui.QPalette.AlternateBase, (45, 47, 52)),
@@ -85,7 +99,7 @@ def gui(argv):
     for name in a.hide:
         win.set_visible_by_name(name, False)
     if a.tab == "2d":
-        win.tabs.setCurrentWidget(win.tex_view)
+        win.tabs.setCurrentIndex(1)
     if a.screenshot:
         def shoot():
             app.processEvents()
@@ -103,7 +117,19 @@ def gui(argv):
     return app.exec()
 
 
+def _attach_console():
+    """A windowed Windows build starts without a console, so `PawBridge.exe convert`
+    would print nothing. Write to the console it was started from, if any."""
+    if sys.platform != "win32" or sys.stdout is not None:
+        return
+    import ctypes
+    if ctypes.windll.kernel32.AttachConsole(-1):  # ATTACH_PARENT_PROCESS
+        out = open("CONOUT$", "w", buffering=1, encoding="utf-8", errors="replace")
+        sys.stdout = sys.stderr = out
+
+
 def main():
+    _attach_console()
     argv = sys.argv[1:]
     if argv and argv[0] == "convert":
         return convert(argv[1:])

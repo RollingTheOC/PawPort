@@ -310,6 +310,18 @@ def blend_name(node, channel=None):
         return "Normal"
 
 
+def folder_blend(chain):
+    """PawPaint blend of the nearest enclosing folder that has a mode of its own, or None.
+    PawPaint folders pass their layers through; one with a mode blends its content
+    over the whole texture (a Multiply folder turns everything outside its layers
+    black), so folders are exported Normal and their mode goes onto their layers."""
+    for group in reversed(chain[:-1]):
+        mode = BLEND_MAP.get(blend_name(group))
+        if mode and mode != "Normal":
+            return mode
+    return None
+
+
 def opacity_of(node, channel=None):
     try:
         return float(node.get_opacity(channel) if channel is not None else node.get_opacity())
@@ -476,12 +488,19 @@ def export_layers(texture_set, bundle_dir, log, progress=None):
                 notes.append("%s: blend '%s' has no PawPaint match, used Normal"
                              % (name, chan_blend.get(main)))
                 layer_blend = "Normal"
+            inherited = folder_blend(e["chain"])
+            if layer_blend == "Normal" and inherited and not e["is_group"]:
+                layer_blend = inherited
             layer_op = chan_op.get(main, 1.0) if main else opacity_of(node)
 
             if e["is_group"]:
+                own = BLEND_MAP.get(blend_name(node), "Normal")
+                if own != "Normal":
+                    notes.append("%s: folder blend %s is applied by the layers inside it (PawPaint "
+                                 "folders pass their layers through)" % (name, own))
                 spec.append({"type": "Folder", "name": name, "visible": visible,
                              "opacity": round(opacity_of(node), 4),
-                             "blendMode": BLEND_MAP.get(blend_name(node), "Normal"),
+                             "blendMode": "Normal",
                              "parent": parent})
                 continue
 
@@ -566,6 +585,8 @@ def export_layers(texture_set, bundle_dir, log, progress=None):
                 if ch in layer["channels"]:
                     ov = {}
                     pb = BLEND_MAP.get(chan_blend.get(m, "Normal"), "Normal")
+                    if pb == "Normal" and inherited:
+                        pb = inherited
                     if kind == "signed":
                         ov["blendMode"] = "Add"  # height is stored relative to flat
                     elif kind == "color" or kind == "scalar":

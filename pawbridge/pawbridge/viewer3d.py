@@ -2,6 +2,7 @@
 
 import ctypes
 import math
+import os
 
 import numpy as np
 from PySide6 import QtCore, QtGui
@@ -36,6 +37,30 @@ void main() {
 """
 
 
+def configure_pyopengl(qt_platform):
+    """Make PyOpenGL use the windowing API Qt made its GL context with.
+
+    PyOpenGL picks EGL whenever WAYLAND_DISPLAY is set, but Qt on the xcb
+    platform (X11, or XWayland on a Wayland desktop) makes GLX contexts. PyOpenGL
+    then can't find the current context and every draw fails with "Attempt to
+    retrieve context when no valid context". Call this after the QApplication
+    exists and before OpenGL is first imported.
+    """
+    if "PYOPENGL_PLATFORM" in os.environ:
+        return os.environ["PYOPENGL_PLATFORM"]
+    name = (qt_platform or "").lower()
+    api = None
+    if name == "xcb":
+        api = "egl" if os.environ.get("QT_XCB_GL_INTEGRATION", "").lower() == "xcb_egl" else "glx"
+    elif name.startswith("wayland") or name in ("eglfs", "minimalegl"):
+        api = "egl"
+    elif name == "offscreen" and os.environ.get("DISPLAY"):
+        api = "glx"  # Qt's offscreen platform makes GLX contexts when X11 is available
+    if api:
+        os.environ["PYOPENGL_PLATFORM"] = api
+    return api
+
+
 def perspective(fov, aspect, near, far):
     f = 1.0 / math.tan(math.radians(fov) / 2)
     m = np.zeros((4, 4), np.float32)
@@ -59,6 +84,7 @@ def look_at(eye, target, up):
 
 class Viewer3D(QOpenGLWidget):
     status = QtCore.Signal(str)
+    failed = QtCore.Signal(str)   # OpenGL stopped working; the reason
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,10 +103,12 @@ class Viewer3D(QOpenGLWidget):
 
     # ---- public
     def set_model(self, model):
+        """Show a mesh.Model, or nothing for None."""
         self.model = model
-        self.target = model.center.astype(np.float32)
-        self.dist = model.radius * 2.6
-        self._dirty_mesh = True
+        if model is not None:
+            self.target = model.center.astype(np.float32)
+            self.dist = model.radius * 2.6
+            self._dirty_mesh = True
         self.update()
 
     def set_textures(self, textures):
@@ -100,17 +128,21 @@ class Viewer3D(QOpenGLWidget):
             self.update()
 
     # ---- GL
-    def initializeGL(self):
-        from OpenGL import GL
-        self.GL = GL
-        try:
-            self.prog = self._program(VS, FS)
-        except Exception as e:  # pragma: no cover - depends on the driver
+    def _fail(self, what, e):
+        """Stop drawing after a GL error instead of raising it on every frame."""
+        if self.gl_ok:
             self.gl_ok = False
-            self.status.emit("OpenGL 3.3 isn't available: %s" % e)
-            return
-        GL.glEnable(GL.GL_DEPTH_TEST)
-        GL.glClearColor(0.16, 0.17, 0.19, 1.0)
+            self.failed.emit("%s: %s" % (what, e))
+
+    def initializeGL(self):
+        try:
+            from OpenGL import GL
+            self.GL = GL
+            self.prog = self._program(VS, FS)
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glClearColor(0.16, 0.17, 0.19, 1.0)
+        except Exception as e:  # pragma: no cover - depends on the driver
+            self._fail("OpenGL 3.3 isn't available", e)
 
     def _program(self, vs, fs):
         GL = self.GL
@@ -174,6 +206,12 @@ class Viewer3D(QOpenGLWidget):
     def paintGL(self):
         if not self.gl_ok:
             return
+        try:
+            self._paint()
+        except Exception as e:  # pragma: no cover - depends on the driver
+            self._fail("The 3D view stopped drawing", e)
+
+    def _paint(self):
         GL = self.GL
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         if self.model is None:
